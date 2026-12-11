@@ -1,0 +1,323 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum RoleName {
+  ADMIN
+  OPERATOR
+}
+
+enum ServiceCategory {
+  API
+  WEB
+  DATABASE
+  CACHE
+  WORKER
+  OTHER
+}
+
+enum ServiceStatus {
+  HEALTHY
+  DEGRADED
+  DOWN
+  UNKNOWN
+}
+
+enum MetricSource {
+  BACKEND_PROCESS
+  PROMETHEUS
+  CADVISOR
+}
+
+enum AlertMetricType {
+  SERVICE_DOWN
+  RESPONSE_TIME_MS
+  CPU_PERCENT
+  MEMORY_PERCENT
+  ERROR_RATE_PERCENT
+}
+
+enum ComparisonOperator {
+  GT
+  GTE
+  LT
+  LTE
+  EQ
+}
+
+enum Severity {
+  CRITICAL
+  WARNING
+  INFO
+}
+
+enum AlertStatus {
+  ACTIVE
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+enum IncidentStatus {
+  OPEN
+  INVESTIGATING
+  RESOLVED
+  CLOSED
+}
+
+enum NotificationType {
+  ALERT_TRIGGERED
+  SERVICE_OUTAGE
+  SERVICE_RECOVERED
+  INCIDENT_ASSIGNED
+  INCIDENT_RESOLVED
+  SYSTEM
+}
+
+model Role {
+  id          String   @id @default(cuid())
+  name        RoleName @unique
+  description String   @db.VarChar(255)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  users       User[]
+
+  @@map("roles")
+}
+
+model User {
+  id                String         @id @default(cuid())
+  name              String         @db.VarChar(120)
+  email             String         @unique @db.VarChar(255)
+  passwordHash      String         @db.VarChar(255)
+  roleId            String
+  role              Role           @relation(fields: [roleId], references: [id])
+  isActive          Boolean        @default(true)
+  lastLoginAt       DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  createdServices   Service[]      @relation("ServiceCreator")
+  createdRules      AlertRule[]    @relation("AlertRuleCreator")
+  assignedIncidents Incident[]     @relation("IncidentAssignee")
+  createdIncidents  Incident[]     @relation("IncidentCreator")
+  incidentNotes     IncidentNote[]
+  notifications     Notification[]
+  auditLogs         AuditLog[]
+
+  @@index([roleId])
+  @@index([isActive])
+  @@map("users")
+}
+
+model Service {
+  id                  String           @id @default(cuid())
+  name                String           @unique @db.VarChar(120)
+  description         String?          @db.Text
+  category            ServiceCategory  @default(API)
+  endpoint            String           @db.VarChar(500)
+  intervalSec         Int              @default(30)
+  timeoutMs           Int              @default(5000)
+  expectedStatus      Int              @default(200)
+  isEnabled           Boolean          @default(true)
+  currentStatus       ServiceStatus    @default(UNKNOWN)
+  lastCheckedAt       DateTime?
+  lastResponseTimeMs  Int?
+  consecutiveFailures Int              @default(0)
+  createdById         String?
+  createdBy           User?            @relation("ServiceCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+  healthChecks        HealthCheck[]
+  metricSnapshots     MetricSnapshot[]
+  alertRules          AlertRule[]
+  alerts              Alert[]
+  incidents           Incident[]
+
+  @@index([currentStatus])
+  @@index([isEnabled])
+  @@index([category])
+  @@map("services")
+}
+
+model HealthCheck {
+  id             String        @id @default(cuid())
+  serviceId      String
+  service        Service       @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  status         ServiceStatus
+  httpStatus     Int?
+  responseTimeMs Int?
+  errorMessage   String?       @db.VarChar(500)
+  checkedAt      DateTime      @default(now())
+
+  @@index([serviceId, checkedAt(sort: Desc)])
+  @@index([checkedAt])
+  @@map("health_checks")
+}
+
+model MetricSnapshot {
+  id                      String       @id @default(cuid())
+  source                  MetricSource
+  serviceId               String?
+  service                 Service?     @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  cpuPercent              Float?
+  memoryPercent           Float?
+  memoryUsedMb            Float?
+  memoryTotalMb           Float?
+  avgResponseTimeMs       Float?
+  requestRatePerMin       Float?
+  errorRatePercent        Float?
+  activeRequests          Int?
+  containerCpuPercent     Float?
+  containerMemoryPercent  Float?
+  containerNetworkRxBytes Float?
+  containerNetworkTxBytes Float?
+  collectedAt             DateTime     @default(now())
+
+  @@index([source, collectedAt(sort: Desc)])
+  @@index([collectedAt])
+  @@map("metric_snapshots")
+}
+
+model AlertRule {
+  id          String             @id @default(cuid())
+  name        String             @db.VarChar(150)
+  description String?            @db.Text
+  metricType  AlertMetricType
+  operator    ComparisonOperator @default(GTE)
+  threshold   Float
+  severity    Severity           @default(WARNING)
+  cooldownSec Int                @default(300)
+  isEnabled   Boolean            @default(true)
+  serviceId   String?
+  service     Service?           @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  createdById String?
+  createdBy   User?              @relation("AlertRuleCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+  alerts      Alert[]
+
+  @@index([isEnabled, metricType])
+  @@index([serviceId])
+  @@map("alert_rules")
+}
+
+model Alert {
+  id               String      @id @default(cuid())
+  ruleId           String?
+  rule             AlertRule?  @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  serviceId        String?
+  service          Service?    @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  title            String      @db.VarChar(200)
+  description      String      @db.Text
+  severity         Severity
+  status           AlertStatus @default(ACTIVE)
+  conditionSummary String      @db.VarChar(255)
+  fingerprint      String      @db.VarChar(255)
+  triggeredValue   Float?
+  triggeredAt      DateTime    @default(now())
+  acknowledgedAt   DateTime?
+  acknowledgedById String?
+  resolvedAt       DateTime?
+  resolvedById     String?
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+  incidents        Incident[]
+
+  @@index([status, severity])
+  @@index([fingerprint, status])
+  @@index([serviceId])
+  @@index([triggeredAt(sort: Desc)])
+  @@map("alerts")
+}
+
+model Incident {
+  id              String         @id @default(cuid())
+  title           String         @db.VarChar(200)
+  description     String         @db.Text
+  severity        Severity
+  status          IncidentStatus @default(OPEN)
+  serviceId       String?
+  service         Service?       @relation(fields: [serviceId], references: [id], onDelete: SetNull)
+  alertId         String?
+  alert           Alert?         @relation(fields: [alertId], references: [id], onDelete: SetNull)
+  assignedToId    String?
+  assignedTo      User?          @relation("IncidentAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdById     String
+  createdBy       User           @relation("IncidentCreator", fields: [createdById], references: [id])
+  resolutionNotes String?        @db.Text
+  resolvedAt      DateTime?
+  closedAt        DateTime?
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+  notes           IncidentNote[]
+
+  @@index([status, severity])
+  @@index([assignedToId])
+  @@index([serviceId])
+  @@index([createdAt(sort: Desc)])
+  @@map("incidents")
+}
+
+model IncidentNote {
+  id         String   @id @default(cuid())
+  incidentId String
+  incident   Incident @relation(fields: [incidentId], references: [id], onDelete: Cascade)
+  authorId   String
+  author     User     @relation(fields: [authorId], references: [id])
+  content    String   @db.Text
+  createdAt  DateTime @default(now())
+
+  @@index([incidentId, createdAt])
+  @@map("incident_notes")
+}
+
+model Notification {
+  id                String           @id @default(cuid())
+  userId            String
+  user              User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type              NotificationType
+  title             String           @db.VarChar(200)
+  message           String           @db.Text
+  severity          Severity         @default(INFO)
+  isRead            Boolean          @default(false)
+  readAt            DateTime?
+  relatedEntityType String?          @db.VarChar(60)
+  relatedEntityId   String?          @db.VarChar(60)
+  createdAt         DateTime         @default(now())
+
+  @@index([userId, isRead, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actorEmail String?  @db.VarChar(255)
+  action     String   @db.VarChar(120)
+  entityType String   @db.VarChar(80)
+  entityId   String?  @db.VarChar(80)
+  details    Json?
+  ipAddress  String?  @db.VarChar(64)
+  createdAt  DateTime @default(now())
+
+  @@index([action, createdAt(sort: Desc)])
+  @@index([entityType, entityId])
+  @@index([actorId])
+  @@index([createdAt(sort: Desc)])
+  @@map("audit_logs")
+}
+
+model PlatformSetting {
+  key         String   @id @db.VarChar(100)
+  value       String   @db.VarChar(500)
+  description String?  @db.VarChar(255)
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+
+  @@map("platform_settings")
+}
